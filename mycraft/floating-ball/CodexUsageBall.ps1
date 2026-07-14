@@ -34,6 +34,11 @@ function Get-LatestCodexUsage {
                 $limits = $event.payload.rate_limits
                 if ($null -eq $limits) { continue }
 
+                # A session can contain unrelated feature/model buckets (for example
+                # codex_bengalfox) whose unused 7-day window reports 0%. Only the
+                # main Codex plan bucket represents the allowance shown by this app.
+                if ([string]$limits.limit_id -ne 'codex') { continue }
+
                 $windows = @()
                 if ($null -ne $limits.primary) { $windows += $limits.primary }
                 if ($null -ne $limits.secondary) { $windows += $limits.secondary }
