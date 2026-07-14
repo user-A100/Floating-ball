@@ -12,6 +12,7 @@ $appDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $launcherPath = Join-Path $appDir 'Launch Codex Usage Ball.vbs'
 $settingsDir = Join-Path $env:LOCALAPPDATA $appName
 $settingsPath = Join-Path $settingsDir 'settings.json'
+$statePath = Join-Path $settingsDir 'state.json'
 $sessionRoot = Join-Path $env:USERPROFILE '.codex\sessions'
 
 function Get-LatestCodexUsage {
@@ -23,6 +24,7 @@ function Get-LatestCodexUsage {
         Sort-Object LastWriteTimeUtc -Descending |
         Select-Object -First 40)
 
+    $best = $null
     foreach ($file in $files) {
         $lines = @(Get-Content -LiteralPath $file.FullName -Tail 1200 -ErrorAction SilentlyContinue)
         for ($i = $lines.Count - 1; $i -ge 0; $i--) {
@@ -54,7 +56,7 @@ function Get-LatestCodexUsage {
                     [DateTimeOffset]$file.LastWriteTime
                 }
 
-                return [pscustomobject]@{
+                $candidate = [pscustomobject]@{
                     Available    = $true
                     Used         = $used
                     Remaining    = $remaining
@@ -63,12 +65,16 @@ function Get-LatestCodexUsage {
                     PlanType     = [string]$limits.plan_type
                     SourceFile   = $file.FullName
                 }
+                if ($null -eq $best -or $candidate.UpdatedAt -gt $best.UpdatedAt) {
+                    $best = $candidate
+                }
             } catch {
                 continue
             }
         }
     }
 
+    if ($null -ne $best) { return $best }
     return [pscustomobject]@{ Available = $false; Error = '尚未找到 7 天额度快照，请先在 Codex 中完成一次任务' }
 }
 
@@ -132,7 +138,7 @@ function Set-StartupEnabled([bool]$enabled) {
 [xml]$ballXaml = @'
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="56" Height="56" WindowStyle="None" AllowsTransparency="True"
+        Title="Codex Usage Ball" Width="56" Height="56" WindowStyle="None" AllowsTransparency="True"
         Background="Transparent" Topmost="True" ShowInTaskbar="False"
         ResizeMode="NoResize" SnapsToDevicePixels="True">
   <Grid x:Name="Root" ToolTipService.InitialShowDelay="250">
@@ -278,6 +284,7 @@ function Apply-ThemeAndUsage {
         $brush = New-Brush $color
         $progressArc.Stroke = $brush; $fullRing.Stroke = $brush; $dot.Fill = $brush
         $percentText.Text = ('{0:0}%' -f $remaining)
+        $ball.Title = ('Codex Usage Ball - {0:0}% remaining' -f $remaining)
         $remainingValue.Text = ('{0:0}%' -f $remaining)
         $usedValue.Text = ('{0:0}%' -f [double]$script:usage.Used)
         $resetText.Text = '重置：' + $script:usage.ResetAt.ToString('M月d日 HH:mm')
@@ -288,6 +295,7 @@ function Apply-ThemeAndUsage {
         $neutral = New-Brush '#7D8590'
         $progressArc.Stroke = $neutral; $fullRing.Stroke = $neutral; $dot.Fill = $neutral
         $percentText.Text = '--'; $remainingValue.Text = '--'; $usedValue.Text = '--'
+        $ball.Title = 'Codex Usage Ball - unavailable'
         $resetText.Text = $script:usage.Error
         $updatedText.Text = '右键可立即刷新'
         $root.ToolTip = $script:usage.Error
@@ -319,6 +327,19 @@ function Snap-And-Save {
 function Refresh-Usage {
     try { $script:usage = Get-LatestCodexUsage } catch { $script:usage = [pscustomobject]@{ Available = $false; Error = '读取失败：' + $_.Exception.Message } }
     Apply-ThemeAndUsage
+    try {
+        New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
+        $state = if ($script:usage.Available) {
+            [ordered]@{
+                available = $true; used = $script:usage.Used; remaining = $script:usage.Remaining
+                resetAt = $script:usage.ResetAt.ToString('o'); updatedAt = $script:usage.UpdatedAt.ToString('o')
+                sourceFile = $script:usage.SourceFile
+            }
+        } else {
+            [ordered]@{ available = $false; error = $script:usage.Error }
+        }
+        $state | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
+    } catch { }
 }
 
 $menu = New-Object Windows.Controls.ContextMenu
